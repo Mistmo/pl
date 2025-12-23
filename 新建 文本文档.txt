@@ -1,0 +1,365 @@
+Lab 3 — Option 类型、类和静态检查
+ 
+1.	概述
+在本次实验中，你将使用仓颉语言实现 njucj 语言的的类和对象，以及静态类型检查功能。
+⚠️ 提示：由于静态类型的加入，lab 1/2 中合法的程序，在 lab3 中不再一定合法。
+例如，由于短路的存在， true || 1 在 lab1/2 中是合法的。在 lab3 中则不合法，你需要对类型进行静态检查。
+1.1.	提示
+你也许需要仔细思考如何设计 lab3 的框架。接下来的实验内容将会进一步在 lab3 的基础上进行拓展，甚至可能打破 lab1~3 的一些约束。一个好的设计可以让你在后续实验中事半功倍。
+ 
+2.	文法概览
+本次实验新增加了或修改了下列文法：
+(程序)		𝑃 ⩴ 𝑡𝑙𝑑∗ 𝑚𝑑 𝑡𝑙𝑑∗ (程序入口声明)	𝑚𝑑 ⩴ …
+(顶层声明)	𝑡𝑙𝑑 ⩴ 𝑣𝑑 | 𝑓𝑑 | 𝑐𝑑
+(表达式块)	𝑏𝑙𝑘 ⩴ …
+(声明或表达式)	𝑒𝑥𝑝𝑟 ⩴ 𝑣𝑑 | 𝑓𝑑 | 𝑒 (变量声明)		𝑣𝑑 ⩴ …
+(函数声明)	𝑓𝑑 ⩴ …
+(函数形参定义)	𝑝𝑑 ⩴ 𝑥:𝑡
+(类声明)	𝑐𝑑 ⩴ cLass 𝐴{ 𝑐𝑚𝑑 ∗ }
+(类成员声明)	𝑐𝑚𝑑 ⩴ 𝑣𝑑 | 𝑓𝑑 | 𝑖𝑛𝑖𝑡
+(类构造器)		𝑖𝑛𝑖𝑡 ⩴ init ( 𝑝𝑑 ∗ ) 𝑏𝑙𝑘 (自定义类型)	𝐴, 𝐵, 𝐶 ∈ …
+(变量)	𝑓, 𝑔, 𝑥, 𝑦 ∈ …
+(表达式)	𝑒 ⩴ 𝐴.𝑓 | 𝑥.𝑓 | Option <𝑡>.𝑓 | this |
+| 𝑒𝑓 (𝑒1,𝑒2,…,𝑒𝑛) | …
+(类型)	𝑡 ⩴ 𝐴 | BooL | Int64 | String | Unit
+| (𝑡1,𝑡2,…,𝑡𝑛) -> 𝑡𝑟𝑒𝑡 | Option <𝑡> | ?𝑡
+注：上述文法使用 EBNF 范式，其中
+•	abc 表示终结符号，即源码中的字符串 abc；
+•	NL 表示换行符；
+•	[…] 表示可选；
+•	(…)∗ 表示重复零或多次；
+•	为表达简便易懂，上述定义中的若干列表直接使用了省略号 … 表示可以特定分隔符重复零或多次的部分，而没有写成 EBNF 的形式。这些列表包括表达式块的参数列表、函数定义的形参列表、函数调用的实参列表、函数类型的参数类型列表等。
+严格的 BNF 文法参见 小节10.3 。具体程序的 AST 结构请使用实验框架中提供的 ast 命令打印查看。
+ 
+3.	Option 类型
+njucj 暂时没有 enum 的类型。
+为了允许递归类型，在 cLass 中引入自身，必须引入 Option 类型。本次实验暂时不要求实现泛型，因此对于 Option 的语法有一些限制。
+Option<T> 表示可能具有值的类型。T 可以是任意类型。在需要写出类型的位置，也可以使用 ?T的形式表示 Option<T>，这一形式会在 parser 被解糖为 Option<T>，无需自行处理。注意，?T 只能在类型中使用，不能在表达式中使用（即不能使用 ?T.None 的写法）。
+3.1.	Some
+由于本次实验不要求类型推断和泛型，必须使用 Option<T>.Some 的形式。
+Option<T>.Some 视为一个函数，接受一个 T 类型的参数，返回值类型为 Option<T>，为具有值的 Option。
+3.2.	None
+同样的，在本次实验中必须使用 Option<T>.None 的形式，显式地给 None 指定类型。
+3.3.	isSome 和 isNone
+njucj 暂时没有模式匹配语法，因此引入 isSome 和 isNone 成员函数来判断 Option 是否具有值。
+对于 vaL = Option<T>.Some(x)，vaL.isSome() 返回 true，vaL.isNone() 返回 faLse。对于 vaL = Option<T>.None，vaL.isSome() 返回 faLse，vaL.isNone() 返回 true。
+3.4.	getOrThrow
+同样，由于没有模式匹配，为了获取 Option 中的值，需要使用 getOrThrow 成员函数。对于 vaL = Option<T>.Some(x)，vaL.getOrThrow() 返回 x。
+对于 vaL = Option<T>.None，vaL.getOrThrow() 会抛出错误，代码为 OPTION_IS_NONE。
+ 
+4.	类 class
+本次实验中暂时不要求实现继承。然而，推荐在代码实现中预留实现继承的扩展点，以便后续实
+验中实现继承功能。
+关于 cLass 的语义，请参见 仓颉语言文档 - 类，如无特殊说明，遵循该文档中的语义。
+4.1.	访问控制修饰符
+njucj 没有访问控制功能，因此所有成员和成员函数都是 pubLic 的。甚至，njucj 的语法并不支持访问控制修饰符。
+4.2.	不要求实现 static
+在仓颉中，根据使用 static 修饰符, 类成员变量分为实例成员变量和静态成员变量，类成员函数分为实例成员函数和静态成员函数。 njucj 不要求实现 static，因此 njucj 只有实例成员变量和实例成员函数。
+4.3.	成员变量
+成员变量定义时必须标注类型。也可以设置初值，只能通过对象（即类的实例）访问，参考如下示例：
+cLass RectangLe {
+Let width: Int64 = 10 Let height: Int64 init(h: Int64) {
+height = h
+}
+}
+
+Let rec: RectangLe = RectangLe(20) Let L: Int64 = rec.height // L = 20
+4.4.	构造函数
+构造函数以关键字 init 开头，后跟参数列表和函数体，函数体中必须完成所有未初始化实例成员变量的初始化。由于 njucj 暂不支持重载，构造函数只能有一个。
+仓颉中，对初始化的检查是静态完成的，但是 njucj 中暂时不要求实现对此的静态检查功能，而是在构造函数执行完毕后动态地检查成员变量是否全部初始化。
+如果没有初始化，应当在类的声明 CLassDecL 上报错 MEMBER_NOT_INITIALIZED_AFTER_INIT。 cLass RectangLe { // Error, 'height' is not initiaLized in the constructor
+Let width: Int64 Let height: Int64
+
+init(width: Int64, height: Int64) { this.width = width
+}
+}
+4.5.	对象创建
+njucj 中使用 C(a1, a2, ..., an) 的方式创建类 C 的对象，调用类的构造函数。注意，在 AST 中这种形式没有专门的表达式，而是被解析为对记录了类名的 RefExpr 的函数调用表达式
+ 
+CaLLExpr。如果一个 RefExpr 记录的既不是变量名也不是类名或 Option 类型名，则在该 RefExpr
+上报错 UNDEFINED_VAR。
+4.6.	成员函数
+成员函数只能通过对象访问。this 关键字只能出现在类的成员函数中，表示当前对象的引用。参考如下示例：
+cLass RectangLe {
+Let width: Int64 = 10 Let height: Int64 = 20
+
+func area(): Int64 { this.width * this.height
+}
+}
+如果 this 关键字出现在其他地方，在该 ThisSuperExpr 处编译报错 THIS_SUPER_OUTSIDE_CLASS1。
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+1在未来实现继承的时候  super 关键字也使用这个表达式，出现在其他地方也是这个报错。
+ 
+5.	静态检查
+本次实验中不需要进行类型推断。所有应该标有类型的地方都会显式地标注类型。
+你只需要对表达式进行从上到下、从左到右、从深到浅的 DFS 搜索和回溯，并推断出每个表达式的类型即可。
+然而，推荐在代码实现中预留为更复杂的类型系统（例如 Hindley-Milner 类型系统或面向对象类型系统）进行扩展的接口，以便后续实验中实现更复杂的类型系统。
+5.1.	需要被静态检查的错误
+参见 小节 10.1.1
+5.2.	字面量
+没有令人惊讶的地方，字面量的类型如下所示：
+
+表达式	类型
+整数	Int64
+字符串	String
+true 和 faLse	BooL
+()	Unit
+5.3.	Nothing 类型
+Nothing 即底类型 (bottom)，为没有任何值的类型。特别地，它是所有类型的子类型。这也是本
+次 lab 中需要处理的唯一一个子类型关系。
+只有 break 和 continue 和 return 语句的类型为 Nothing。
+在 njucj 中，Nothing 类型不能显示写出，只能由这三种语句产生。
+5.4.	函数
+在本次 lab 中，函数在定义的时候必须完整地标注参数的类型。
+5.5.	运算符
+一部分运算符是多态的，在不同类型的参数下可以有不同的返回值类型。例如，+ 运算符既可以用于整数相加，也可以用于字符串拼接。
+njucj 没有实现多态的计划，你可以考虑对运算符进行特殊判断。所有运算符可能的类型如下所示：
+•	operator func +(a: Int64, b: Int64): Int64
+•	operator func +(a: String, b: String): String
+•	operator func -(a: Int64, b: Int64): Int64
+•	operator func *(a: Int64, b: Int64): Int64
+•	operator func *(a: String, b: Int64): String
+•	operator func *(b: Int64, a: String): String
+•	operator func /(a: Int64, b: Int64): Int64
+•	operator func %(a: Int64, b: Int64): Int64
+ 
+•	operator func **(a: Int64, b: Int64): Int64
+•	operator func <(a: Int64, b: Int64): BooL
+•	operator func <(a: String, b: String): BooL
+•	operator func >(a: Int64, b: Int64): BooL
+•	operator func >(a: String, b: String): BooL
+•	operator func <=(a: Int64, b: Int64): BooL
+•	operator func <=(a: String, b: String): BooL
+•	operator func >=(a: Int64, b: Int64): BooL
+•	operator func >=(a: String, b: String): BooL
+•	operator func ==(a: Int64, b: Int64): BooL
+•	operator func ==(a: String, b: String): BooL
+•	operator func ==(a: BooL, b: BooL): BooL
+•	operator func ==(a: Unit, b: Unit): BooL
+•	operator func !=(a: Int64, b: Int64): BooL
+•	operator func !=(a: String, b: String): BooL
+•	operator func !=(a: BooL, b: BooL): BooL
+•	operator func !=(a: Unit, b: Unit): BooL
+•	operator func &&(a: BooL, b: BooL): BooL
+•	operator func ||(a: BooL, b: BooL): BooL
+•	operator func !(a: BooL): BooL
+•	operator func -(a: Int64): Int64
+5.6.	if 表达式
+if 表达式的条件部分必须是 BooL 类型。
+对于没有 eLse 分支的 if 表达式，其类型为 Unit。无论 then 分支的类型为何，其结果都会被丢弃。
+对于有 eLse 分支的 if 表达式，如果 if 表达式的值被使用，那么 then 分支和 eLse 分支的类型必须有公共父类型（即二者相同或者其中至少一个是 Nothing），其结果类型即为该类型；否则，如果 if 表达式的值不被使用，即直接位于一个表达式块中且不是最后一条表达式，那么 then 和 eLse 分支的类型可以没有公共父类型，if 表达式的结果类型为 Unit。
+5.7.	while 表达式
+whiLe 表达式的条件部分必须是 BooL 类型。无论 whiLe 的语句块是什么类型都会被抛弃，其结
+果类型为 Unit。
+continue 和 break 语句均只能出现在 whiLe 循环内。你需要对它们进行静态检查，如果出现在其它地方，输出错误。
+5.8.	语句块
+语句块的类型为最后一个表达式的类型。
+5.9.	变量声明
+本次实验保证类型声明时必然标注了类型。
+ 
+6.	错误处理
+6.1.	全局变量
+由于全局变量初始化过程中是否使用尚未定义的全局变量（即使用的变量是当前初始化表达式
+对应的全局变量，或是当前初始化表达式后定义的全局变量）判断较为复杂，我们保证全局变量可以按从上到下的顺序初始化，而不会在过程中引用尚未定义的全局变量。不过，你依然需要处理使用未定义的变量（既不是已定义的局部变量也不是在任何位置定义的全局变量）的情况。
+6.2.	赋值
+在 lab 2 中，我们要求向函数赋值时报错 ASSIGN_IMMUT_VAR。但在 lab 3 中，由于无初始化表达式的 let 变量的初始化情况难以在静态确定，我们将 ASSIGN_IMMUT_VAR 定为动态错误代码。由此，当尝试向带有初始化表达式的 let 变量、函数、带有初始化表达式的 let 成员变量、成员函
+数、类等不可变实体赋值时，改为报错 ASSIGN_IMMUT_DECL。
+6.3.	多种错误时的输出
+我们基本遵守从上到下从左到右的代码顺序进行静态检查的原则。存在多个错误的时候，输出先
+发现的错误。
+不过，对于位于顶层的全局变量、全局函数、类型定义和位于类中的成员变量、成员函数，由于它们内部可以互相使用，我们对顶层和类的处理顺序提出如下特殊规则：
+1.	先按代码顺序将所有类定义进行类型声明（仅将类添加到类型系统，不检查类的内部）。
+2.	再按代码顺序检查所有全局变量、全局函数、成员变量、成员函数的类型，并将它们添加
+到相应的作用域中，但不检查它们的初始化表达式和函数体。
+3.	最后，按代码顺序检查所有全局变量、全局函数、成员变量、成员函数的初始化表达式和函数体。
+示例 1：
+func foo(): Unit {
+"bar" - "foo" // SUB_TYPE_MISMATCH return ()
+}
+
+func bar(): Unit {
+"foo" + 3; // ADD_TYPE_MISMATCH
+return ()
+}
+在上述代码中，foo 函数中的错误会被首先发现并输出，bar 函数中的错误不会被输出。因此，只需要报告 SUB_TYPE_MISMATCH 错误。
+示例 2：
+func foo(): Unit {
+Let x: Int64 = bar() * 2 // DEF_TYPE_MISMATCH
+}
+
+func bar(): String {
+return 3 + 4 // ADD_TYPE_MISMATCH
+}
+ 
+在上述代码中，从签名中可以知道 bar 的返回值类型为 String，因此 foo 中的 bar() * 2与 x 的类型不匹配。报告 DEF_TYPE_MISMATCH 错误。由于 bar 中的错误在其后出现，不报告 ADD_TYPE_MISMATCH 错误。
+示例 3
+func foo(): String {
+Let x: Int64 = if (true) { return "heLLo"
+} eLse {
+return "worLd"
+}
+x + x
+}
+在上述代码中，if 的第一个分支中 return "heLLo" 的类型为 Nothing，第二个分支中 return "worLd" 的类型也为 Nothing。因此，if 表达式的类型为 Nothing。
+Nothing 是 Int64 的子类型，因此 Let x: Int64 = if (true) { ... } eLse { ... } 不会报错。因此，报错是 x + x 导致的 FUNC_RETURN_TYPE_MISMATCH。
+ 
+7.	输入输出
+在这次中，类型检查和运行将会分为两个命令。check 只进行类型检查，run 则先进行类型检查，
+再运行程序。
+main(args: Array<String>) { if (args.size == 0) {
+printHeLp() exit(0)
+}
+match (args[0]) {
+case "run" => Cj.runCode(getCode(args)) case "check" => Cj.checkCode(getCode(args)) case "ast" => Cj.printAst(getCode(args)) case _ => printHeLp()
+}
+}
+样例 1
+执行： cjcj run 标准输入：
+main(): Unit {
+Let x: Int64 = 10 + 10 printLn(x)
+}
+标准输出：
+20 ()
+样例 2
+执行： cjcj check 标准输入：
+main(): Unit {
+Let x: Int64 = 10 + true printLn(x)
+}
+标准错误输出：
+Error at Line 2: [ADD_TYPE_MISMATCH]: cannot add 'Int64' and 'BooL'.
+ 
+8.	测试用例保证
+保证不包含任何具有语法错误的内容。
+保证输入一定包含一个程序入口 main（事实上已由语法保证）。保证 main 无参数。
+保证 main 内含有一个或多个表达式或变量/函数定义，即 main 的表达式块不为空。
+保证不出现未定义的基本类型，即所有显示写出的基本类型一定是 Int64、BooL、Unit 之一（字符串类型 String 属于引用类型），不会出现其他仓颉中定义的基本类型2。
+保证所有可以标注类型的地方均已标注类型。
+保证全局变量可以按从上到下的顺序初始化，而不会在过程中引用尚未初始化的全局变量。
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+2即不会在代码中出现 Int8、Int16、Int32、IntNative、UInt8、UInt16、UInt32、UInt64、UIntNative、FLoat16、 FLoat32、FLoat64、Rune、Nothing 类型。
+ 
+9.	提交
+提交方式  在智慧南雍平台 (https://lms.nju.edu.cn) 提交实验代码和实验报告
+截止日期 12/24, 23:59
+9.1.	提交格式
+将你的代码文件打包成 Lab3_[YOUR_ID]_[YOUR_NAME].zip，例如，Lab3_123456789_张三.zip，文件树如下
+Lab3_[YOUR_ID]_[YOUR_NAME].zip/
+├─ report.pdf # 实验报告
+├─ cjpm.tomL	# 仓颉项目文件
+├─ cjpm.Lock	# 仓颉项目文件
+├─ src/	# 源代码文件夹
+├─ main.cj
+├─ ....
+├─ 你的代码文件
+9.1.1.	说明
+Lab3_[YOUR_ID]_[YOUR_NAME].zip 文件夹的根目录应该直接包含 report.pdf, cjpm.tomL, src/ 文件夹。请不要嵌套额外的文件夹，更不要缺少打包的文件。 请不要将 .git, target 等文件夹打包在内。
+在先前的实验中，出现有同学的压缩包格式错误的情况。为了自动评测的方便，推荐使用 linux下的 zip 命令打包，例如：
+zip -r Lab3_123456789_张三.zip report.pdf cjpm.tomL cjpm.Lock src/
+提交格式出现错误，可能导致最终分数出现一定的折扣。
+9.2.	实验报告要求
+实验报告命名为 report.pdf 并放置在打包的文件夹的根目录。该文件应该是 3~5 页的 PDF。
+报告内容应包含以下内容：
+1.	代码结构与设计: 简要描述你采用的代码结构、设计思路。你无需描述实验框架已经给出的内容。你如何优雅地处理表达式？如何管理变量作用域？如何封装和抽象，从而保持代码整洁，在实验结束前仍然可以被你阅读？你的代码有没有什么亮点？你可以简要描述你认为比较重要或有趣的设计细节。
+2.	遇到的问题与解决方案: 简要描述你在实验过程中遇到的主要问题，以及你是如何解决这些问题的。如果没有遇到问题，可以简要描述你认为的实验难度，和可以改进的地方。
+3.	已知 Bug（可选）: 如果你的代码中存在你已知但未解决的 Bug，可以简要描述。
+9.3.	代码提示
+•	创建一个本地的 Git 仓库来跟踪你的更改是一个不错的选择。你也可以将你的代码上传到 GitHub 等平台的私有仓库。保持提交记录的整洁有利于在代码变得复杂时跟踪你的每一行代码是何时编写、为何编写。
+•	适当的编写注释有利于你在一段时间后仍能快速理解你编写的代码。对于复杂的代码，注释也有助于理清自己的思路。
+ 
+•	在提交代码前，你可以执行 cjfmt -d . 来格式化代码。好的代码风格能方便你和助教的阅读。使用合理的、适当的变量名，避免过长的函数和代码块。
+9.4.	学术诚信 Academic Integrity
+学术诚信是所有从事学术活动的学生和学者最基本的职业道德底线，本课程将不遗余力的维护学术诚信规范，违反这一底线的行为将不会被容忍。
+作业完成的原则：署你名字的工作必须是你个人的贡献。在完成作业的过程中，允许讨论，前提是讨论的所有参与者均处于同等完成度。但关键想法的执行、以及作业文本的写作必须独立完成，并在报告中致谢（acknowledge）所有参与讨论的人。不允许其他任何形式的合作——尤其是与已经完成作业的同学“讨论”。
+本课程将对剽窃行为采取零容忍的态度。在完成作业过程中，对他人工作（出版物、互联网资料、其他人的作业等）直接的文本抄袭和对关键思想、关键元素的抄袭，按照 ACM Policy on Plagiarism 的解释，都将视为剽窃。剽窃者成绩将被取消。如果发现互相抄袭行为， 抄袭和被抄袭双方的成绩都将被取消。因此请主动防止自己的作业被他人抄袭。
+学术诚信影响学生个人的品行，也关乎整个教育系统的正常运转。为了一点分数而做出学术不端的行为，不仅使自己沦为一个欺骗者，也使他人的诚实努力失去意义。让我们一起努力维护一个诚信的环境。
+ 
+10.	附录
+10.1.	错误代码
+10.1.1.	静态错误代码
+ADD_TYPE_MISMATCH 加法两侧类型不受支持，在 BinaryExpr 处报错。 SUB_TYPE_MISMATCH 减法两侧类型不受支持，在 BinaryExpr 处报错。 MUL_TYPE_MISMATCH 乘法两侧类型不受支持，在 BinaryExpr 处报错。 DIV_TYPE_MISMATCH 除法两侧类型不受支持，在 BinaryExpr 处报错。 MOD_TYPE_MISMATCH 取余两侧类型不受支持，在 BinaryExpr 处报错。 EXP_TYPE_MISMATCH 幂运算两侧类型不受支持，在 BinaryExpr 处报错。 CMP_TYPE_MISMATCH 比较运算两侧的类型不受支持，在 BinaryExpr 处报错。 EǪ_TYPE_MISMATCH 比较两个不一样的类型，在 BinaryExpr 处报错。 NEǪ_TYPE_MISMATCH 比较两个不一样的类型，在 BinaryExpr 处报错。
+AND_TYPE_MISMATCH 在计算中遇到逻辑与的任一操作数不是BooL，在不是 BooL 的操作数处报错。 OR_TYPE_MISMATCH 在计算中遇到逻辑或的任一操作数不是 BooL，在不是 BooL 的操作数处报错。 NOT_TYPE_MISMATCH 逻辑非的操作数不是 BooL，在 UnaryExpr 处报错。
+NEG_TYPE_MISMATCH 一元取负的操作数不是 Int64，在 UnaryExpr 处报错。 IF_TYPE_MISMATCH if 条件表达式的结果不是 BooL，在 if 的条件表达式处报错。 WHILE_TYPE_MISMATCH while 条件表达式的结果不是 BooL，在 while 的条件表达式处报错。 BREAK_OUTSIDE_LOOP 在非循环体内使用 break，在 JumpExpr 处报错。 CONTINUE_OUTSIDE_LOOP 在非循环体内使用 continue，在 JumpExpr 处报错。
+ASSIGN_IMMUT_DECL 试图给带有初始化的 Let 变量、函数（包括带有初始化表达式的 Let 成员变量、成员函数）、类等不可变实体赋值，在 AssignExpr 处报错。
+ASSIGN_TYPE_MISMATCH 试图给变量赋值成不同的类型，在 AssignExpr 处报错。
+UNDEFINED_VAR 试图使用未定义的变量、函数（包括成员变量、成员函数）或类型，在 RefExpr、
+MemberAccess 或 RefType 处报错。
+DUPLICATED_DEF 试图在同一静态作用域内定义同名变量、函数或类型，在 VarDecL、FuncDecL 或 CLassDecL 处报错。
+DEF_TYPE_MISMATCH 变量定义时，赋值的类型与声明的类型不匹配，在 VarDecL 处报错。 GLOBAL_NO_INITIALIZER 全局变量定义时缺少初始化表达式，在 VarDecL 处报错。 FUNC_MISSING_RETURN_TYPE 函数定义中省略了返回类型，在 FuncDecL 处报错。不过由于已经保
+证了所有可以标注类型的地方都标注了类型，因此这个错误实际上不会出现。
+FUNC_MISSING_BODY 函数定义中缺少函数体，在 FuncDecL 处报错。
+CALLEE_NOT_FUNCTION  试图调用一个既不是类（对象创建）也不是函数（函数调用）的值，在
+CaLLExpr 处报错。
+CALL_ARG_COUNT_MISMATCH 函数调用时传入的参数数量与函数定义不符，在 CaLLExpr 处报错。
+CALL_ARG_TYPE_MISMATCH 函数调用时实参类型与形参类型不匹配，在类型不匹配的实参表达式处报错。
+FUNC_USE_MUTABLE_NONLOCAL 试图访问可变非局部变量，在 RefExpr 处报错。 FUNC_RETURN_TYPE_MISMATCH 函数返回值类型与声明的返回类型不匹配，在 FuncDecL 处报错。 THIS_SUPER_OUTSIDE_CLASS 在类的方法外使用了 this 或 super 关键字，在 ThisSuperExpr 处报
+错。
+ 
+10.1.2.	动态错误代码
+ADD_OVERFLOW 整数加法结果超出 Int64 表示范围，在 BinaryExpr 处报错。 SUB_OVERFLOW 整数减法结果超出 Int64 表示范围，在 BinaryExpr 处报错。 MUL_OVERFLOW 整数乘法结果超出 Int64 表示范围，在 BinaryExpr 处报错。 DIV_BY_ZERO 整数除法的除数为 0，在 BinaryExpr 处报错。
+MOD_BY_ZERO 取余运算的除数为 0，在 BinaryExpr 处报错。 EXP_NEGATIVE_POWER 指数为负数的幂运算不被支持，在 BinaryExpr 处报错。 EXP_OVERFLOW 幂运算结果超出 Int64 表示范围，在 BinaryExpr 处报错。 NEG_OVERFLOW 一元取负运算发生溢出，在 UnaryExpr 处报错。
+UNINITIALIZED_VAR 试图读取未初始化的变量（包括成员变量）的值，在 RefExpr 或 MemberAccess
+处报错。
+ASSIGN_IMMUT_VAR 试图给 Let 定义的已初始化的不可变变量赋值，在 AssignExpr 处报错。 OPTION_IS_NONE 试图在一个值为 None 的 Option 上调用 getOrThrow，在 CaLLExpr 处报错。 MEMBER_NOT_INITIALIZED_AFTER_INIT 构造函数执行完毕后，类的成员变量未被初始化，在
+CLassDecL 处报错。
+
