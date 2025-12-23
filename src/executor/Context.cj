@@ -6,6 +6,7 @@ import std.deriving.*
 
 public enum DefKind {
     | Let
+    | LetWithInit  // Let with initializer - cannot be reassigned
     | Var
     | Func
     | Param
@@ -23,6 +24,16 @@ class ContextRecord {
         get() {
             match (defKind) {
                 case DefKind.Var => true
+                case _ => false
+            }
+        }
+    }
+    
+    public prop canAssign: Bool {
+        get() {
+            match (defKind) {
+                case DefKind.Var => true
+                case DefKind.Let => true  // Let without initializer can be assigned once
                 case _ => false
             }
         }
@@ -117,6 +128,22 @@ public class Context {
         getRecord(id).getOrThrow {
             CjcjRuntimeError(ErrorCode.UNDEFINED_VAR, "Variable `${id}` is not declared.")
         }.ty
+    }
+
+    public func tryGetType(id: String): ?Type {
+        if (let Some(record) <- getRecord(id)) {
+            Some(record.ty)
+        } else {
+            None
+        }
+    }
+
+    public func tryGetDefKind(id: String): ?DefKind {
+        if (let Some(record) <- getRecord(id)) {
+            Some(record.defKind)
+        } else {
+            None
+        }
     }
 
     public func get(id: String): Value {

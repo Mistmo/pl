@@ -136,19 +136,25 @@ public class TOption <: Type {
 }
 
 public class TClass <: Type {
-    public let members = HashMap<String, (Type, Bool)>() // (Type, isMutable)
+    // (Type, isMutable, hasInitializer)
+    public let members = HashMap<String, (Type, Bool, Bool)>()
     public var decl: ?ClassDecl = None
 
     TClass(id: Int64, public let className: String) {
         super(id)
     }
 
+    public func addMember(name: String, ty: Type, isMutable: Bool, hasInit: Bool): Unit {
+        members.add(name, (ty, isMutable, hasInit))
+    }
+    
+    // Backward compatibility overload
     public func addMember(name: String, ty: Type, isMutable: Bool): Unit {
-        members.add(name, (ty, isMutable))
+        members.add(name, (ty, isMutable, true))
     }
 
     public func getMember(name: String): ?Type {
-        if (let Some((ty, _)) <- members.get(name)) {
+        if (let Some((ty, _, _)) <- members.get(name)) {
             Some(ty)
         } else {
             None
@@ -156,6 +162,14 @@ public class TClass <: Type {
     }
     
     public func getMemberInfo(name: String): ?(Type, Bool) {
+        if (let Some((ty, isMutable, _)) <- members.get(name)) {
+            Some((ty, isMutable))
+        } else {
+            None
+        }
+    }
+    
+    public func getMemberFullInfo(name: String): ?(Type, Bool, Bool) {
         members.get(name)
     }
 

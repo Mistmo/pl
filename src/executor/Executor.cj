@@ -6,6 +6,13 @@ import cjcj.visitor.*
 public class Executor {
     private func lab2Funcs(program: Program): Int64 {
         try {
+            // First perform type check
+            let checkContext = Context()
+            declareBuiltInFunction(checkContext, "println", builtin_println)
+            let checker = TypeChecker(checkContext)
+            checker.check(program)
+            
+            // Then execute
             let (context, mainDecl) = collectTopLevelContext(program)
             let evaluator = Evaluator(Context(context, ContextLevel.Main))
             let val = evaluator.evalBody(mainDecl.block, mainDecl, None)
@@ -30,8 +37,8 @@ public class Executor {
         try {
             let context = Context()
             declareBuiltInFunction(context, "println", builtin_println)
-            // let checker = TypeChecker(context)
-            // checker.check(program)
+            let checker = TypeChecker(context)
+            checker.check(program)
             0
         } catch (e: CjcjRuntimeErrorWithLocation) {
             eprintln(e)

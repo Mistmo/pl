@@ -18,8 +18,14 @@ public class TypeChecker <: Visitor<Type> {
         // 1. Register all classes
         for (decl in program.decls) {
             if (let Some(classDecl) <- (decl as ClassDecl)) {
+                // Check for duplicate class definition
+                if (context.tryGetType(classDecl.identifier.value).isSome()) {
+                    throw CjcjRuntimeErrorWithLocation(ErrorCode.DUPLICATED_DEF, 
+                        "Type '${classDecl.identifier.value}' is already defined", classDecl)
+                }
                 let classType = TypeManager.INSTANCE.getTClass(classDecl.identifier.value)
-                context.declare(id: classDecl.identifier.value, ty: TMetaType(0, classType), value: None, kind: DefKind.Let)
+                classType.decl = Some(classDecl)
+                context.declare(id: classDecl.identifier.value, ty: TypeManager.INSTANCE.getTMetaType(classType), value: None, kind: DefKind.LetWithInit)
             }
         }
 
@@ -33,20 +39,38 @@ public class TypeChecker <: Visitor<Type> {
                             case v: VarDecl =>
                                 let ty = TypeManager.typeNodeToType(v.declType.getOrThrow())
                                 let isMutable = v.keyword.kind == TokenKind.VAR
-                                classType.addMember(v.identifier.value, ty, isMutable)
+                                classType.addMember(v.identifier.value, ty, isMutable, v.initializer.isSome())
                             case f: FuncDecl =>
-                                let ty = TypeManager.funcDeclToType(f)
-                                classType.addMember(f.identifier.value, ty, false)
+                                if (f.keyword.kind != TokenKind.INIT) {
+                                    let ty = TypeManager.funcDeclToType(f)
+                                    classType.addMember(f.identifier.value, ty, false, true)
+                                }
                             case _ => ()
                         }
                     }
                 case v: VarDecl =>
+                    // Check for duplicate definition
+                    if (context.tryGetType(v.identifier.value).isSome()) {
+                        throw CjcjRuntimeErrorWithLocation(ErrorCode.DUPLICATED_DEF, 
+                            "Variable '${v.identifier.value}' is already defined", v)
+                    }
                     let ty = TypeManager.typeNodeToType(v.declType.getOrThrow())
-                    context.declare(id: v.identifier.value, ty: ty, value: None, kind: DefKind.Var)
+                    let hasInit = v.initializer.isSome()
+                    let kind = match (v.keyword.kind) {
+                        case TokenKind.LET => if (hasInit) { DefKind.LetWithInit } else { DefKind.Let }
+                        case TokenKind.VAR => DefKind.Var
+                        case _ => DefKind.Var
+                    }
+                    context.declare(id: v.identifier.value, ty: ty, value: None, kind: kind)
                 case f: FuncDecl =>
+                    // Check for duplicate definition
+                    if (context.tryGetType(f.identifier.value).isSome()) {
+                        throw CjcjRuntimeErrorWithLocation(ErrorCode.DUPLICATED_DEF, 
+                            "Function '${f.identifier.value}' is already defined", f)
+                    }
                     let ty = TypeManager.funcDeclToType(f)
                     context.declare(id: f.identifier.value, ty: ty, value: None, kind: DefKind.Func)
-                case m: MainDecl => () // Main is handled separately or implicitly
+                case m: MainDecl => () // Main is handled separately
                 case _ => ()
             }
         }
@@ -96,32 +120,56 @@ public class TypeChecker <: Visitor<Type> {
             let exprType = expr.traverse(this)
             if (!TypeManager.isSubtype(exprType, declaredType)) {
                 throw CjcjRuntimeErrorWithLocation(ErrorCode.DEF_TYPE_MISMATCH, 
-                    "Expected type ${declaredType}, found ${exprType}", decl)
+                    "Expected type '${declaredType}', found '${exprType}'", decl)
             }
         } else {
              if (context.level == ContextLevel.Global) {
-                 // Global variables must have initializer? The spec says:
-                 // "保证全局变量可以按从上到下的顺序初始化... 
-                 // GLOBAL_NO_INITIALIZER // 全局变量定义时缺少初始化表达式。"
-                 // But wait, spec says "保证全局变量可以按从上到下的顺序初始化", implying they HAVE initializers.
-                 // ErrorCode says GLOBAL_NO_INITIALIZER exists.
                  throw CjcjRuntimeErrorWithLocation(ErrorCode.GLOBAL_NO_INITIALIZER, "Global variable must have initializer", decl)
              }
-             // Class members can be uninitialized (checked in constructor)
+             // Class members and local variables can be uninitialized
         }
         
+        // Local variable declaration - register in context
         if (context.level != ContextLevel.Global && currentClass.isNone()) {
-             // Local variable
-             context.declare(id: decl.identifier.value, ty: declaredType, value: None, kind: DefKind.Var)
-        } else if (context.level == ContextLevel.Global) {
-             // Global variable already declared in step 2, but we need to check initializer now.
-             // And maybe update context? No, context has type.
+            let hasInit = decl.initializer.isSome()
+            let kind = match (decl.keyword.kind) {
+                case TokenKind.LET => if (hasInit) { DefKind.LetWithInit } else { DefKind.Let }
+                case TokenKind.VAR => DefKind.Var
+                case _ => DefKind.Var
+            }
+            context.declare(id: decl.identifier.value, ty: declaredType, value: None, kind: kind)
         }
         
         TypeManager.TUnit
     }
 
     protected override func visit(decl: FuncDecl): Type {
+        // Skip constructor type checking for now (return type is Unit)
+        if (decl.keyword.kind == TokenKind.INIT) {
+            // Check constructor body
+            let prevContext = context
+            let funcContext = Context(context, ContextLevel.Main)
+            context = funcContext
+            
+            // Add parameters
+            for (param in decl.params) {
+                let paramType = TypeManager.typeNodeToType(param.paramType)
+                context.declare(id: param.identifier.value, ty: paramType, value: None, kind: DefKind.Param)
+            }
+            
+            // Add 'this' for class methods
+            if (let Some(cls) <- currentClass) {
+                context.declare(id: "this", ty: cls, value: None, kind: DefKind.LetWithInit)
+            }
+            
+            if (let Some(b) <- decl.block) {
+                b.traverse(this)
+            }
+            
+            context = prevContext
+            return TypeManager.TUnit
+        }
+        
         let funcType = TypeManager.funcDeclToType(decl)
         
         // Create new context for function body
@@ -129,20 +177,7 @@ public class TypeChecker <: Visitor<Type> {
         let prevReturnType = currentFuncReturnType
         currentFuncReturnType = Some(funcType.returnType)
         
-        // We need to create a child context.
-        // Context(parent: Context, level: ContextLevel)
-        
-        let newLevel = if (let Some(cls) <- currentClass) {
-             // Method
-             // We need to handle 'this'.
-             // But ContextLevel.Func takes FuncDeclWithContext which is runtime.
-             // We might need a new ContextLevel for TypeChecking or just use a dummy one.
-             ContextLevel.Main // Placeholder
-        } else {
-             ContextLevel.Main // Placeholder
-        }
-        
-        let funcContext = Context(context, newLevel)
+        let funcContext = Context(context, ContextLevel.Main)
         context = funcContext
         
         // Add parameters to context
@@ -153,42 +188,21 @@ public class TypeChecker <: Visitor<Type> {
         
         // Add 'this' if in class
         if (let Some(cls) <- currentClass) {
-            context.declare(id: "this", ty: cls, value: None, kind: DefKind.Let)
+            context.declare(id: "this", ty: cls, value: None, kind: DefKind.LetWithInit)
         }
 
         // Check body
         let bodyType = if (let Some(b) <- decl.block) {
             b.traverse(this)
         } else {
-            TypeManager.TUnit
+            throw CjcjRuntimeErrorWithLocation(ErrorCode.FUNC_MISSING_BODY, "Function '${decl.identifier.value}' is missing body", decl)
         }
         
-        // Check return type
+        // Check return type - the body type should be subtype of declared return type
         let returnType = funcType.returnType
-        if (returnType == TypeManager.TUnit) {
-            // Implicit return Unit is fine
-        } else {
-            // If body doesn't return (e.g. is Unit), and return type is not Unit, that's an error?
-            // Spec says: "语句块的类型为最后一个表达式的类型。"
-            // But function body is a Block.
-            // If the block evaluates to something that is not subtype of returnType, is it an error?
-            // Usually we check explicit returns.
-            // "FUNC_RETURN_TYPE_MISMATCH // 函数返回值类型与声明的返回类型不匹配。"
-            // This usually applies to 'return' statements.
-            // If the function flows off the end, it returns Unit.
-            if (!TypeManager.isSubtype(bodyType, returnType) && bodyType != TypeManager.TNothing) {
-                 // If bodyType is Nothing, it means it returns/breaks/continues/throws everywhere?
-                 // Wait, Nothing is subtype of everything.
-                 // If bodyType is Unit (default for block ending with statement), and returnType is Int, error.
-                 if (returnType != TypeManager.TUnit) {
-                     // But wait, if the last expression is a return, the block type might be Nothing?
-                     // Let's check Block visitor.
-                     // If block ends with return, its type is Nothing.
-                     // If block ends with expr, its type is expr type.
-                     // If expr type is not subtype of returnType, error.
-                     throw CjcjRuntimeErrorWithLocation(ErrorCode.FUNC_RETURN_TYPE_MISMATCH, "Function body type ${bodyType} does not match return type ${returnType}", decl)
-                 }
-            }
+        if (!TypeManager.isSubtype(bodyType, returnType)) {
+            throw CjcjRuntimeErrorWithLocation(ErrorCode.FUNC_RETURN_TYPE_MISMATCH, 
+                "Function body type '${bodyType}' does not match return type '${returnType}'", decl)
         }
         
         context = prevContext
@@ -206,6 +220,10 @@ public class TypeChecker <: Visitor<Type> {
         TypeManager.TUnit
     }
 
+    protected override func visit(arg: Argument): Type {
+        arg.expr.traverse(this)
+    }
+
     protected override func visit(block: Block): Type {
         var lastType = TypeManager.TUnit
         for (node in block.nodes) {
@@ -215,54 +233,56 @@ public class TypeChecker <: Visitor<Type> {
     }
 
     protected override func visit(expr: BinaryExpr): Type {
+        let op = expr.oper.kind
+        
+        // Handle short-circuit operators separately
+        if (op == TokenKind.AND || op == TokenKind.OR) {
+            let leftTy = expr.left.traverse(this)
+            if (leftTy != TypeManager.TBool && leftTy != TypeManager.TNothing) {
+                throw CjcjRuntimeErrorWithLocation(if (op == TokenKind.AND) { ErrorCode.AND_TYPE_MISMATCH } else { ErrorCode.OR_TYPE_MISMATCH }, 
+                    "Logical ops require Bool, got ${leftTy}", expr.left)
+            }
+            let rightTy = expr.right.traverse(this)
+            if (rightTy != TypeManager.TBool && rightTy != TypeManager.TNothing) {
+                throw CjcjRuntimeErrorWithLocation(if (op == TokenKind.AND) { ErrorCode.AND_TYPE_MISMATCH } else { ErrorCode.OR_TYPE_MISMATCH }, 
+                    "Logical ops require Bool, got ${rightTy}", expr.right)
+            }
+            return TypeManager.TBool
+        }
+        
         let leftTy = expr.left.traverse(this)
         let rightTy = expr.right.traverse(this)
-        let op = expr.oper.kind
         
         match (op) {
             case TokenKind.ADD =>
                 if (leftTy == TypeManager.TInt64 && rightTy == TypeManager.TInt64) { return TypeManager.TInt64 }
                 if (leftTy == TypeManager.TString && rightTy == TypeManager.TString) { return TypeManager.TString }
-                throw CjcjRuntimeErrorWithLocation(ErrorCode.ADD_TYPE_MISMATCH, "Cannot add ${leftTy} and ${rightTy}", expr)
+                throw CjcjRuntimeErrorWithLocation(ErrorCode.ADD_TYPE_MISMATCH, "cannot add '${leftTy}' and '${rightTy}'", expr)
             case TokenKind.SUB =>
                 if (leftTy == TypeManager.TInt64 && rightTy == TypeManager.TInt64) { return TypeManager.TInt64 }
-                throw CjcjRuntimeErrorWithLocation(ErrorCode.SUB_TYPE_MISMATCH, "Cannot subtract ${leftTy} and ${rightTy}", expr)
+                throw CjcjRuntimeErrorWithLocation(ErrorCode.SUB_TYPE_MISMATCH, "cannot subtract '${leftTy}' and '${rightTy}'", expr)
             case TokenKind.MUL =>
                 if (leftTy == TypeManager.TInt64 && rightTy == TypeManager.TInt64) { return TypeManager.TInt64 }
                 if (leftTy == TypeManager.TString && rightTy == TypeManager.TInt64) { return TypeManager.TString }
                 if (leftTy == TypeManager.TInt64 && rightTy == TypeManager.TString) { return TypeManager.TString }
-                throw CjcjRuntimeErrorWithLocation(ErrorCode.MUL_TYPE_MISMATCH, "Cannot multiply ${leftTy} and ${rightTy}", expr)
+                throw CjcjRuntimeErrorWithLocation(ErrorCode.MUL_TYPE_MISMATCH, "cannot multiply '${leftTy}' and '${rightTy}'", expr)
             case TokenKind.DIV =>
                 if (leftTy == TypeManager.TInt64 && rightTy == TypeManager.TInt64) { return TypeManager.TInt64 }
-                throw CjcjRuntimeErrorWithLocation(ErrorCode.DIV_TYPE_MISMATCH, "Cannot divide ${leftTy} and ${rightTy}", expr)
+                throw CjcjRuntimeErrorWithLocation(ErrorCode.DIV_TYPE_MISMATCH, "cannot divide '${leftTy}' and '${rightTy}'", expr)
             case TokenKind.MOD =>
                 if (leftTy == TypeManager.TInt64 && rightTy == TypeManager.TInt64) { return TypeManager.TInt64 }
-                throw CjcjRuntimeErrorWithLocation(ErrorCode.MOD_TYPE_MISMATCH, "Cannot mod ${leftTy} and ${rightTy}", expr)
+                throw CjcjRuntimeErrorWithLocation(ErrorCode.MOD_TYPE_MISMATCH, "cannot mod '${leftTy}' and '${rightTy}'", expr)
             case TokenKind.EXP =>
                 if (leftTy == TypeManager.TInt64 && rightTy == TypeManager.TInt64) { return TypeManager.TInt64 }
-                throw CjcjRuntimeErrorWithLocation(ErrorCode.EXP_TYPE_MISMATCH, "Cannot pow ${leftTy} and ${rightTy}", expr)
+                throw CjcjRuntimeErrorWithLocation(ErrorCode.EXP_TYPE_MISMATCH, "cannot pow '${leftTy}' and '${rightTy}'", expr)
             case TokenKind.LT | TokenKind.GT | TokenKind.LE | TokenKind.GE =>
                 if (leftTy == TypeManager.TInt64 && rightTy == TypeManager.TInt64) { return TypeManager.TBool }
                 if (leftTy == TypeManager.TString && rightTy == TypeManager.TString) { return TypeManager.TBool }
-                throw CjcjRuntimeErrorWithLocation(ErrorCode.CMP_TYPE_MISMATCH, "Cannot compare ${leftTy} and ${rightTy}", expr)
+                throw CjcjRuntimeErrorWithLocation(ErrorCode.CMP_TYPE_MISMATCH, "cannot compare '${leftTy}' and '${rightTy}'", expr)
             case TokenKind.EQUAL | TokenKind.NOTEQ =>
                 if (leftTy == rightTy) { return TypeManager.TBool }
-                // TODO: Check if types are comparable?
-                if (leftTy == TypeManager.TInt64 || leftTy == TypeManager.TString || leftTy == TypeManager.TBool || leftTy == TypeManager.TUnit) {
-                     throw CjcjRuntimeErrorWithLocation(if (op == TokenKind.EQUAL) { ErrorCode.EQ_TYPE_MISMATCH } else { ErrorCode.NEQ_TYPE_MISMATCH }, 
-                        "Cannot compare ${leftTy} and ${rightTy}", expr)
-                }
-                 // If types are not basic types, they might still be comparable (e.g. classes, options)
-                 // Spec doesn't explicitly forbid comparing classes.
-                 // But "EQ_TYPE_MISMATCH // 比较两个不一样的类型。"
-                 // If leftTy == rightTy, we returned Bool.
-                 // If they are different, we fall through here.
-                 throw CjcjRuntimeErrorWithLocation(if (op == TokenKind.EQUAL) { ErrorCode.EQ_TYPE_MISMATCH } else { ErrorCode.NEQ_TYPE_MISMATCH }, 
-                        "Cannot compare ${leftTy} and ${rightTy}", expr)
-            case TokenKind.AND | TokenKind.OR =>
-                if (leftTy == TypeManager.TBool && rightTy == TypeManager.TBool) { return TypeManager.TBool }
-                throw CjcjRuntimeErrorWithLocation(if (op == TokenKind.AND) { ErrorCode.AND_TYPE_MISMATCH } else { ErrorCode.OR_TYPE_MISMATCH }, 
-                    "Logical ops require Bool", expr)
+                throw CjcjRuntimeErrorWithLocation(if (op == TokenKind.EQUAL) { ErrorCode.EQ_TYPE_MISMATCH } else { ErrorCode.NEQ_TYPE_MISMATCH }, 
+                    "cannot compare '${leftTy}' and '${rightTy}'", expr)
             case _ => throw Exception("Unknown binary operator")
         }
     }
@@ -290,78 +310,84 @@ public class TypeChecker <: Visitor<Type> {
         }
     }
 
+    protected override func visit(expr: ParenExpr): Type {
+        expr.parenthesizedExpr.traverse(this)
+    }
 
     protected override func visit(expr: RefExpr): Type {
         // Check if it is a variable
-        if (let record <- context.getType(expr.identifier.value)) {
-            return record
+        if (let Some(ty) <- context.tryGetType(expr.identifier.value)) {
+            return ty
         }
         
-        // Check if it is a class name or Option (for static access like Option<T>.Some)
-        // But RefExpr with type arguments is parsed as RefExpr.
-        // If it's Option<T>, it's a RefExpr with identifier "Option" and typeArguments.
-        
+        // Check if it is Option<T>
         if (expr.identifier.value == "Option") {
              if (expr.typeArguments.size != 1) {
-                 throw Exception("Option requires 1 type argument")
+                 throw CjcjRuntimeErrorWithLocation(ErrorCode.UNDEFINED_VAR, "Option requires 1 type argument", expr)
              }
              let inner = TypeManager.typeNodeToType(expr.typeArguments[0])
-             return TMetaType(0, TypeManager.INSTANCE.getTOption(inner))
+             return TypeManager.INSTANCE.getTMetaType(TypeManager.INSTANCE.getTOption(inner))
         }
-        
-        // Check if it is a class
-        // If it is a class name, it returns TMetaType(TClass)
-        // But wait, constructor call is CallExpr(RefExpr(ClassName), args).
-        // So RefExpr(ClassName) should return the type of the class constructor? 
-        // Or just TMetaType, and CallExpr handles it?
-        // Let's say it returns TMetaType.
-        
-        // We need to check if the class exists.
-        // We registered classes in step 1.
-        // But context.get should return it if we registered it as Let.
-        // We did: context.declare(id: classDecl.identifier.value, ty: TMetaType(0, classType), value: None, kind: DefKind.Let)
-        // So context.get should work.
 
-        throw CjcjRuntimeErrorWithLocation(ErrorCode.UNDEFINED_VAR, "Undefined variable ${expr.identifier.value}", expr)
+        throw CjcjRuntimeErrorWithLocation(ErrorCode.UNDEFINED_VAR, "Undefined variable '${expr.identifier.value}'", expr)
     }
 
     protected override func visit(expr: AssignExpr): Type {
-        let leftTy = expr.left.traverse(this)
         let rightTy = expr.right.traverse(this)
         
-        // Check mutability
-        // We need to know if the left side is mutable.
-        // This requires checking what expr.left is.
+        // Check mutability based on left side
         match (expr.left) {
             case r: RefExpr =>
-                if (!context.isMutable(r.identifier.value)) {
-                    throw CjcjRuntimeErrorWithLocation(ErrorCode.ASSIGN_IMMUT_DECL, "Cannot assign to immutable variable", expr)
+                let leftTy = r.traverse(this)
+                if (let Some(defKind) <- context.tryGetDefKind(r.identifier.value)) {
+                    match (defKind) {
+                        case DefKind.Func => 
+                            throw CjcjRuntimeErrorWithLocation(ErrorCode.ASSIGN_IMMUT_DECL, "Cannot assign to function '${r.identifier.value}'", expr)
+                        case DefKind.LetWithInit | DefKind.Param =>
+                            // Let with initializer or function parameter - cannot be reassigned  
+                            throw CjcjRuntimeErrorWithLocation(ErrorCode.ASSIGN_IMMUT_DECL, "Cannot assign to immutable variable '${r.identifier.value}'", expr)
+                        case DefKind.Let =>
+                            // Let without initializer - can be assigned once (checked at runtime)
+                            // In static check, we allow it (ASSIGN_IMMUT_VAR is a runtime error)
+                            if (!TypeManager.isSubtype(rightTy, leftTy)) {
+                                throw CjcjRuntimeErrorWithLocation(ErrorCode.ASSIGN_TYPE_MISMATCH, "Cannot assign '${rightTy}' to '${leftTy}'", expr)
+                            }
+                        case DefKind.Var => 
+                            if (!TypeManager.isSubtype(rightTy, leftTy)) {
+                                throw CjcjRuntimeErrorWithLocation(ErrorCode.ASSIGN_TYPE_MISMATCH, "Cannot assign '${rightTy}' to '${leftTy}'", expr)
+                            }
+                    }
+                } else {
+                    throw CjcjRuntimeErrorWithLocation(ErrorCode.UNDEFINED_VAR, "Undefined variable '${r.identifier.value}'", r)
                 }
             case m: MemberAccess =>
+                let leftTy = m.traverse(this)
                 let baseTy = m.baseExpr.traverse(this)
                 match (baseTy) {
                     case c: TClass =>
-                        if (let Some((_, isMutable)) <- c.getMemberInfo(m.field.value)) {
-                            if (!isMutable) {
-                                throw CjcjRuntimeErrorWithLocation(ErrorCode.ASSIGN_IMMUT_DECL, "Cannot assign to immutable member ${m.field.value}", expr)
+                        if (let Some((_, isMutable, hasInit)) <- c.getMemberFullInfo(m.field.value)) {
+                            // For immutable members with initializer, report ASSIGN_IMMUT_DECL
+                            // For immutable members without initializer, allow (checked at runtime)
+                            if (!isMutable && hasInit) {
+                                throw CjcjRuntimeErrorWithLocation(ErrorCode.ASSIGN_IMMUT_DECL, "Cannot assign to immutable member '${m.field.value}'", expr)
                             }
                         }
-                    case _ => ()
+                        if (!TypeManager.isSubtype(rightTy, leftTy)) {
+                            throw CjcjRuntimeErrorWithLocation(ErrorCode.ASSIGN_TYPE_MISMATCH, "Cannot assign '${rightTy}' to '${leftTy}'", expr)
+                        }
+                    case _ => throw CjcjRuntimeErrorWithLocation(ErrorCode.ASSIGN_IMMUT_DECL, "Invalid assignment target", expr)
                 }
             case _ => 
                 throw CjcjRuntimeErrorWithLocation(ErrorCode.ASSIGN_IMMUT_DECL, "Invalid assignment target", expr)
         }
 
-        if (!TypeManager.isSubtype(rightTy, leftTy)) {
-            throw CjcjRuntimeErrorWithLocation(ErrorCode.ASSIGN_TYPE_MISMATCH, "Cannot assign ${rightTy} to ${leftTy}", expr)
-        }
         TypeManager.TUnit
     }
     
     protected override func visit(expr: IfExpr): Type {
         let condTy = expr.condition.traverse(this)
-        if (condTy != TypeManager.TBool) {
-            throw CjcjRuntimeErrorWithLocation(ErrorCode.IF_TYPE_MISMATCH, "If condition must be Bool", expr)
+        if (condTy != TypeManager.TBool && condTy != TypeManager.TNothing) {
+            throw CjcjRuntimeErrorWithLocation(ErrorCode.IF_TYPE_MISMATCH, "If condition must be Bool", expr.condition)
         }
         
         let thenTy = expr.ifBlock.traverse(this)
@@ -376,8 +402,8 @@ public class TypeChecker <: Visitor<Type> {
 
     protected override func visit(expr: WhileExpr): Type {
         let condTy = expr.condition.traverse(this)
-        if (condTy != TypeManager.TBool) {
-            throw CjcjRuntimeErrorWithLocation(ErrorCode.WHILE_TYPE_MISMATCH, "While condition must be Bool", expr)
+        if (condTy != TypeManager.TBool && condTy != TypeManager.TNothing) {
+            throw CjcjRuntimeErrorWithLocation(ErrorCode.WHILE_TYPE_MISMATCH, "While condition must be Bool", expr.condition)
         }
         
         let prevInLoop = inLoop
@@ -425,58 +451,62 @@ public class TypeChecker <: Visitor<Type> {
         match (calleeTy) {
             case f: TFunction =>
                 if (expr.arguments.size != f.paramTypes.size) {
-                    throw CjcjRuntimeErrorWithLocation(ErrorCode.CALL_ARG_COUNT_MISMATCH, "Arg count mismatch", expr)
+                    throw CjcjRuntimeErrorWithLocation(ErrorCode.CALL_ARG_COUNT_MISMATCH, "Expected ${f.paramTypes.size} arguments, got ${expr.arguments.size}", expr)
                 }
                 for (i in 0..expr.arguments.size) {
                     let argTy = expr.arguments[i].traverse(this)
                     if (!TypeManager.isSubtype(argTy, f.paramTypes[i])) {
-                        throw CjcjRuntimeErrorWithLocation(ErrorCode.CALL_ARG_TYPE_MISMATCH, "Arg type mismatch at ${i}", expr)
+                        throw CjcjRuntimeErrorWithLocation(ErrorCode.CALL_ARG_TYPE_MISMATCH, "Expected '${f.paramTypes[i]}', got '${argTy}'", expr.arguments[i])
                     }
                 }
                 f.returnType
             case m: TMetaType =>
-                // Constructor call or Option.Some/None
+                // Constructor call
                 match (m.representedType) {
                     case c: TClass =>
-                        // Constructor
-                        // We need to find 'init' method of the class.
-                        if (let Some(initTy) <- c.getMember("init")) {
-                             if (let Some(fInit) <- (initTy as TFunction)) {
-                                 // Check args
-                                 if (expr.arguments.size != fInit.paramTypes.size) {
-                                    throw CjcjRuntimeErrorWithLocation(ErrorCode.CALL_ARG_COUNT_MISMATCH, "Constructor arg count mismatch", expr)
-                                }
-                                for (i in 0..expr.arguments.size) {
-                                    let argTy = expr.arguments[i].traverse(this)
-                                    if (!TypeManager.isSubtype(argTy, fInit.paramTypes[i])) {
-                                        throw CjcjRuntimeErrorWithLocation(ErrorCode.CALL_ARG_TYPE_MISMATCH, "Constructor arg type mismatch at ${i}", expr)
+                        // Find 'init' method of the class
+                        if (let Some(classDecl) <- c.decl) {
+                            var initFound = false
+                            for (member in classDecl.body.decls) {
+                                if (let Some(funcDecl) <- (member as FuncDecl)) {
+                                    if (funcDecl.keyword.kind == TokenKind.INIT) {
+                                        initFound = true
+                                        let initType = TypeManager.funcDeclToType(funcDecl)
+                                        if (expr.arguments.size != initType.paramTypes.size) {
+                                            throw CjcjRuntimeErrorWithLocation(ErrorCode.CALL_ARG_COUNT_MISMATCH, 
+                                                "Constructor expects ${initType.paramTypes.size} arguments, got ${expr.arguments.size}", expr)
+                                        }
+                                        for (i in 0..expr.arguments.size) {
+                                            let argTy = expr.arguments[i].traverse(this)
+                                            if (!TypeManager.isSubtype(argTy, initType.paramTypes[i])) {
+                                                throw CjcjRuntimeErrorWithLocation(ErrorCode.CALL_ARG_TYPE_MISMATCH, 
+                                                    "Expected '${initType.paramTypes[i]}', got '${argTy}'", expr.arguments[i])
+                                            }
+                                        }
+                                        break
                                     }
                                 }
-                             }
+                            }
+                            if (!initFound) {
+                                // Default constructor takes no args
+                                if (expr.arguments.size != 0) {
+                                    throw CjcjRuntimeErrorWithLocation(ErrorCode.CALL_ARG_COUNT_MISMATCH, 
+                                        "Default constructor takes 0 arguments", expr)
+                                }
+                            }
                         } else {
-                            // Default constructor?
                             if (expr.arguments.size != 0) {
-                                throw CjcjRuntimeErrorWithLocation(ErrorCode.CALL_ARG_COUNT_MISMATCH, "Default constructor takes 0 args", expr)
+                                throw CjcjRuntimeErrorWithLocation(ErrorCode.CALL_ARG_COUNT_MISMATCH, 
+                                    "Default constructor takes 0 arguments", expr)
                             }
                         }
-                        c
+                        return c
                     case o: TOption =>
-                        // Option.Some(x) or Option.None
-                        // Wait, Option.None is a property, not a call?
-                        // "Option<T>.None 的形式" -> It's a member access on TMetaType?
-                        // "Option<T>.Some 视为一个函数"
-                        // So if callee is MemberAccess(TMetaType(Option), "Some") -> TFunction
-                        // But here calleeTy is TMetaType(Option).
-                        // This means expr.callee is RefExpr("Option<T>").
-                        // But we are in CallExpr.
-                        // So expr.callee must be MemberAccess(RefExpr("Option<T>"), "Some").
-                        // So calleeTy should be the type of "Some", which is TFunction.
-                        // So we shouldn't be here if it's Some.
-                        // Unless MemberAccess on TMetaType is not handled in visit(MemberAccess).
+                        // This shouldn't happen - Option.Some should return TFunction
+                        throw CjcjRuntimeErrorWithLocation(ErrorCode.CALLEE_NOT_FUNCTION, "Cannot call type directly", expr)
+                    case _ => 
                         throw CjcjRuntimeErrorWithLocation(ErrorCode.CALLEE_NOT_FUNCTION, "Cannot call type", expr)
-                    case _ => throw CjcjRuntimeErrorWithLocation(ErrorCode.CALLEE_NOT_FUNCTION, "Cannot call type", expr)
                 }
-                // todo 处理buildin函数
             case _ => throw CjcjRuntimeErrorWithLocation(ErrorCode.CALLEE_NOT_FUNCTION, "Not a function", expr)
         }
     }
@@ -529,10 +559,10 @@ public class TypeChecker <: Visitor<Type> {
     }
     
     protected override func visit(expr: ThisSuperExpr): Type {
-        if (let record <- context.getType("this")) {
-            record
+        if (let Some(ty) <- context.tryGetType("this")) {
+            ty
         } else {
-            throw CjcjRuntimeErrorWithLocation(ErrorCode.THIS_SUPER_OUTSIDE_CLASS, "this used outside class", expr)
+            throw CjcjRuntimeErrorWithLocation(ErrorCode.THIS_SUPER_OUTSIDE_CLASS, "'this' used outside class", expr)
         }
     }
 }
